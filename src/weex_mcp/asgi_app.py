@@ -10,18 +10,20 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from .http_app import handle_mcp_post
-from .protocol import validate_modern_request_metadata
+from .invocation_context import AuthenticatedInvocationContext
+from .protocol import validate_jsonrpc_envelope, validate_modern_request_metadata
 from .response import error_response, jsonrpc_error, ok_response
 from .service import LEGACY_PROTOCOL_VERSIONS, McpService, build_default_service
-from .settings import Settings
-from .tenant_context import TenantContext
+from .settings import Settings, SettingsError
 
 AsgiReceive = Callable[[], Awaitable[dict[str, Any]]]
 AsgiSend = Callable[[dict[str, Any]], Awaitable[None]]
-ContextFactory = Callable[[dict[str, Any]], TenantContext]
+ContextFactory = Callable[
+    [dict[str, Any]], AuthenticatedInvocationContext | None
+]
 
 
-class TenantContextError(ValueError):
+class InvocationContextError(ValueError):
     pass
 
 
@@ -37,8 +39,15 @@ def build_asgi_app(
     max_body_bytes: int | None = None,
 ) -> Callable[[dict[str, Any], AsgiReceive, AsgiSend], Awaitable[None]]:
     active_settings = settings or (service.settings if service is not None else Settings())
+    if (
+        service is not None
+        and service.runtime_profile == "standalone"
+        and {"account", "partner"}.intersection(service.compatibility_manifest["modules"])
+        and not active_settings.service_auth_token
+    ):
+        raise SettingsError("Standalone HTTP with private tools requires WEEX_SERVICE_AUTH_TOKEN.")
     active_service = service or build_default_service(settings=active_settings)
-    active_context_factory = context_factory or tenant_context_from_headers
+    active_context_factory = context_factory or _public_only_context_factory
     active_max_body_bytes = max_body_bytes if max_body_bytes is not None else active_settings.max_request_bytes
 
     async def app(scope: dict[str, Any], receive: AsgiReceive, send: AsgiSend) -> None:
@@ -71,15 +80,21 @@ def build_asgi_app(
             await _send_json(send, 403, jsonrpc_error(None, -32021, "origin_forbidden: Origin is not allowed."))
             return
         if active_settings.service_auth_token:
-            expected = f"Bearer {active_settings.service_auth_token}"
-            if not hmac.compare_digest(headers.get("authorization", ""), expected):
+            authorization = headers.get("authorization", "")
+            scheme, separator, token = authorization.partition(" ")
+            if (
+                not authorization.isascii()
+                or not separator
+                or scheme.lower() != "bearer"
+                or not hmac.compare_digest(token, active_settings.service_auth_token)
+            ):
                 await _send_json(send, 401, error_response("service_auth_failed", "Service authorization failed."))
                 return
 
         try:
             context = active_context_factory(scope)
-        except TenantContextError as exc:
-            await _send_json(send, 401, error_response("tenant_context_missing", str(exc)))
+        except InvocationContextError as exc:
+            await _send_json(send, 401, error_response("invocation_context_invalid", str(exc)))
             return
 
         try:
@@ -142,6 +157,11 @@ def _resolve_protocol_version(
         request = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         pass
+
+    if isinstance(request, dict) and "id" not in request:
+        envelope_error = validate_jsonrpc_envelope(request)
+        if envelope_error is not None:
+            return modern_version, envelope_error
 
     requested_version: str | None = None
     if isinstance(request, dict) and request.get("method") == "initialize":
@@ -220,7 +240,7 @@ def _validate_protocol_metadata(body: bytes, header_version: str, headers: dict[
 
 
 def _decode_mirrored_header(value: str | None, *, allow_base64: bool) -> str | None:
-    if value is None:
+    if value is None or not value.isascii():
         return None
     if allow_base64 and value.startswith("=?base64?") and value.endswith("?="):
         encoded = value[len("=?base64?"):-2]
@@ -235,6 +255,8 @@ def _decode_mirrored_header(value: str | None, *, allow_base64: bool) -> str | N
 
 
 def _origin_is_allowed(origin: str, configured_origins: tuple[str, ...]) -> bool:
+    if "?" in origin or "#" in origin:
+        return False
     if origin in configured_origins:
         return True
     try:
@@ -244,27 +266,18 @@ def _origin_is_allowed(origin: str, configured_origins: tuple[str, ...]) -> bool
         return False
     if parsed.scheme not in {"http", "https"} or parsed.username or parsed.password:
         return False
-    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+    if parsed.path not in {"", "/"}:
         return False
     if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
         return False
     return port is None or 1 <= port <= 65535
 
 
-def tenant_context_from_headers(scope: dict[str, Any]) -> TenantContext:
-    headers = _headers(scope)
-    tenant_id = headers.get("x-tenant-id")
-    user_id = headers.get("x-user-id")
-    session_id = headers.get("x-session-id")
-    if tenant_id is None and user_id is None and session_id is None:
-        return TenantContext(tenant_id="mcp", user_id="anonymous", session_id="request")
-    missing = [name for name, value in (("x-tenant-id", tenant_id), ("x-user-id", user_id), ("x-session-id", session_id)) if not value]
-    if missing:
-        raise TenantContextError(f"Missing required context headers: {', '.join(missing)}.")
-    try:
-        return TenantContext(tenant_id=str(tenant_id), user_id=str(user_id), session_id=str(session_id))
-    except ValueError as exc:
-        raise TenantContextError("Tenant context headers are invalid.") from exc
+def _public_only_context_factory(
+    scope: dict[str, Any],
+) -> AuthenticatedInvocationContext | None:
+    del scope
+    return None
 
 
 def _headers(scope: dict[str, Any]) -> dict[str, str]:

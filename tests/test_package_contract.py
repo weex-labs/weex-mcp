@@ -37,7 +37,9 @@ class PackageContractTests(unittest.TestCase):
         registry = json.loads((ROOT / "server.json").read_text())
         readme = (ROOT / "README.md").read_text()
 
+        self.assertEqual(__version__, "0.1.0")
         self.assertEqual(registry["name"], "io.github.weex-labs/weex-mcp")
+        self.assertLessEqual(len(registry["description"]), 100)
         self.assertIn(f'<!-- mcp-name: {registry["name"]} -->', readme)
         self.assertEqual(registry["version"], __version__)
         self.assertEqual(registry["packages"][0]["registryType"], "pypi")
@@ -57,8 +59,35 @@ class PackageContractTests(unittest.TestCase):
         self.assertTrue((ROOT / ".gitignore").is_file())
         readme = (ROOT / "README.md").read_text()
         self.assertIn("build_default_service", readme)
+        self.assertIn("weex_mcp.local.describe_request", readme)
+        self.assertIn("library-only API", readme)
         self.assertIn("host", readme.lower())
         self.assertIn("not", readme.lower())
+
+    def test_candidate_mcp_skill_boundary_is_documented_without_claiming_activation(self):
+        readme = (ROOT / "README.md").read_text()
+        deployment = (ROOT / "DEPLOYMENT.md").read_text()
+
+        for text in (readme, deployment):
+            self.assertIn("CANDIDATE_NEEDS_IMPLEMENTATION", text)
+            self.assertIn("CANDIDATE_NEEDS_RELEASE_OWNER", text)
+            self.assertIn("BC-ERR-001", text)
+            self.assertIn("BC-PARTNER-001", text)
+            self.assertIn(
+                "sha256:73194dd0b1892f6050ca073be009cfaab60b92da033cf08fc852a041320027a0",
+                text,
+            )
+            self.assertIn("not active runtime behavior", text)
+            self.assertIn("unpublished", text)
+            self.assertIn("SUPERSEDED", text)
+            self.assertIn("T18", text)
+            self.assertIn("not authorized", text)
+        self.assertIn("active compatibility v2", readme)
+        self.assertIn("active compatibility record is v2", deployment)
+        self.assertIn(
+            "https://github.com/weex-labs/weex-mcp",
+            readme,
+        )
 
     def test_source_tree_excludes_uncontracted_rate_limiting(self):
         self.assertFalse((ROOT / "src" / "weex_mcp" / "rate_limit.py").exists())
@@ -82,10 +111,7 @@ class PackageContractTests(unittest.TestCase):
         self.assertIn("python -m pip install -e '.[dev,server]'", readme)
         for repository_file in ("DEPLOYMENT.md", "KNOWN_ISSUES.md", "LICENSE"):
             with self.subTest(repository_file=repository_file):
-                self.assertIn(
-                    f"https://github.com/weex-labs/weex-mcp/blob/main/{repository_file}",
-                    readme,
-                )
+                self.assertIn(f"]({repository_file})", readme)
 
     def test_external_staging_defect_has_a_complete_handoff_record(self):
         defect_record = ROOT / "KNOWN_ISSUES.md"
@@ -110,7 +136,7 @@ class PackageContractTests(unittest.TestCase):
         deployment = (ROOT / "DEPLOYMENT.md").read_text()
         self.assertIn("weex-mcp serve", readme)
         self.assertIn("build_asgi_app", readme)
-        self.assertIn("WEEX_APPROVAL_TOKEN_SECRET", deployment)
+        self.assertNotIn("WEEX_APPROVAL_TOKEN_SECRET", deployment)
         self.assertIn("WEEX_SERVICE_AUTH_TOKEN", deployment)
         self.assertIn("WEEX_SPOT_BASE_URL", deployment)
         self.assertIn("WEEX_FUTURES_BASE_URL", deployment)
@@ -124,7 +150,7 @@ class PackageContractTests(unittest.TestCase):
         self.assertIn("twine check dist/*", workflow)
         self.assertIn("docker build", workflow)
 
-    def test_ci_lints_the_demo_smoke_script(self):
+    def test_ci_lints_source_tests_and_scripts(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         self.assertRegex(workflow, r"ruff check[^\n]*src[^\n]*tests[^\n]*scripts")
 
@@ -132,10 +158,10 @@ class PackageContractTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         self.assertIn("WEEX_MCP_ENV_FILE=.env.example", workflow)
 
-    def test_docker_compose_contract_has_cloud_secrets_port_and_readiness(self):
+    def test_docker_compose_contract_has_service_secret_port_and_readiness(self):
         compose = (ROOT / "compose.yaml").read_text()
         self.assertIn("env_file:", compose)
-        self.assertIn("WEEX_APPROVAL_TOKEN_SECRET", compose)
+        self.assertNotIn("WEEX_APPROVAL_TOKEN_SECRET", compose)
         self.assertIn("WEEX_SERVICE_AUTH_TOKEN", compose)
         self.assertIn("WEEX_MCP_PORT", compose)
         self.assertIn("/readyz", compose)
@@ -147,7 +173,6 @@ class PackageContractTests(unittest.TestCase):
             for line in (ROOT / ".env.example").read_text().splitlines()
             if line and not line.startswith("#") and "=" in line
         )
-        self.assertEqual(example_values["WEEX_APPROVAL_TOKEN_SECRET"], "")
         self.assertEqual(example_values["WEEX_SERVICE_AUTH_TOKEN"], "")
         self.assertEqual(example_values.get("WEEX_MCP_BIND_HOST"), "127.0.0.1")
         self.assertEqual(example_values.get("WEEX_SPOT_BASE_URL"), "https://api-spot.weex.com")
@@ -162,7 +187,6 @@ class PackageContractTests(unittest.TestCase):
             self.skipTest("Docker Compose is not installed")
 
         shell_settings = {
-            "WEEX_APPROVAL_TOKEN_TTL_SECONDS": "321",
             "WEEX_ALLOWED_ORIGINS": "https://client.example.com",
             "WEEX_MAX_REQUEST_BYTES": "2097152",
             "WEEX_MARKET_TIMEOUT_SECONDS": "7.5",
@@ -176,7 +200,6 @@ class PackageContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="weex-mcp-compose-test-") as temp_dir:
             env_file = pathlib.Path(temp_dir) / "compose.env"
             env_file.write_text(
-                "WEEX_APPROVAL_TOKEN_SECRET=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
                 "WEEX_SERVICE_AUTH_TOKEN=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n"
                 "WEEX_SPOT_BASE_URL=https://api-spot.weex.com\n"
                 "WEEX_FUTURES_BASE_URL=https://api-contract.weex.com\n"
@@ -246,9 +269,7 @@ class PackageContractTests(unittest.TestCase):
                 for line in generated.splitlines()
                 if line and not line.startswith("#") and "=" in line
             )
-            self.assertGreaterEqual(len(values["WEEX_APPROVAL_TOKEN_SECRET"]), 32)
             self.assertGreaterEqual(len(values["WEEX_SERVICE_AUTH_TOKEN"]), 32)
-            self.assertNotEqual(values["WEEX_APPROVAL_TOKEN_SECRET"], values["WEEX_SERVICE_AUTH_TOKEN"])
             self.assertEqual(values["WEEX_TRADE_ENABLED"], "false")
             self.assertEqual(values["WEEX_MCP_PORT"], "19080")
             self.assertEqual(values["WEEX_MCP_HOST_PORT"], "19081")
@@ -258,7 +279,6 @@ class PackageContractTests(unittest.TestCase):
             self.assertIn("--wait", log_path.read_text())
 
             env_file.write_text(
-                "WEEX_APPROVAL_TOKEN_SECRET=keep-me\n"
                 "WEEX_SERVICE_AUTH_TOKEN=keep-me-too\n"
                 "WEEX_MCP_HOST_PORT=18081\n"
             )
@@ -269,7 +289,6 @@ class PackageContractTests(unittest.TestCase):
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual(
                 env_file.read_text(),
-                "WEEX_APPROVAL_TOKEN_SECRET=keep-me\n"
                 "WEEX_SERVICE_AUTH_TOKEN=keep-me-too\n"
                 "WEEX_MCP_HOST_PORT=18081\n",
             )
@@ -290,12 +309,12 @@ class PackageContractTests(unittest.TestCase):
 
         self.assertEqual(Settings().server_version, __version__)
 
-    def test_deployment_rollback_uses_preview_id_as_the_primary_contract(self):
+    def test_deployment_rollback_uses_versioned_direct_grant_contract(self):
         deployment = (ROOT / "DEPLOYMENT.md").read_text()
 
-        self.assertIn("`preview_id`", deployment)
-        self.assertIn("deprecated compatibility alias", deployment)
-        self.assertNotIn("complete parameters plus `approval_token`", deployment)
+        self.assertIn("Direct", deployment)
+        self.assertIn("grant", deployment)
+        self.assertNotIn("approval_token", deployment)
 
     def test_stdio_cli_negotiates_legacy_protocol_and_lists_tools(self):
         requests = "\n".join(
@@ -332,13 +351,13 @@ class PackageContractTests(unittest.TestCase):
         responses = [json.loads(line) for line in completed.stdout.splitlines()]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(len(responses[1]["result"]["tools"]), 21)
-        self.assertFalse(
-            any(tool["name"].startswith("trade_") for tool in responses[1]["result"]["tools"])
-        )
+        listed = responses[1]["result"]["tools"]
+        self.assertEqual(len(listed), 20)
+        self.assertEqual(sum(tool["name"].startswith("partner_") for tool in listed), 7)
+        self.assertEqual(sum(tool["name"].startswith("market_") for tool in listed), 13)
         self.assertNotIn("resultType", responses[1]["result"])
 
-    def test_stdio_cli_honors_trade_enabled_environment_setting(self):
+    def test_stdio_cli_remains_public_only_when_trade_flag_is_set(self):
         requests = "\n".join(
             json.dumps(request)
             for request in (
@@ -352,7 +371,7 @@ class PackageContractTests(unittest.TestCase):
                         "clientInfo": {"name": "stdio-test", "version": "1"},
                     },
                 },
-                {
+                {  # T7 migration fixture: old alias must remain unavailable.
                     "jsonrpc": "2.0",
                     "id": "stdio-trade",
                     "method": "tools/call",
@@ -365,7 +384,6 @@ class PackageContractTests(unittest.TestCase):
             {
                 "PYTHONPATH": str(ROOT / "src"),
                 "WEEX_TRADE_ENABLED": "true",
-                "WEEX_APPROVAL_TOKEN_SECRET": "s" * 32,
             }
         )
 
@@ -382,9 +400,8 @@ class PackageContractTests(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         responses = [json.loads(line) for line in completed.stdout.splitlines()]
-        result = responses[-1]["result"]["structuredContent"]
-        self.assertEqual(result["error"]["code"], "credential_missing")
-        self.assertNotEqual(result["error"]["code"], "module_disabled")
+        self.assertNotIn("result", responses[-1])
+        self.assertEqual(responses[-1]["error"]["code"], -32602)
 
     def test_stdio_cli_reports_invalid_environment_without_traceback(self):
         environment = os.environ.copy()

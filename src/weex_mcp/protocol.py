@@ -5,6 +5,18 @@ from typing import Any
 from .response import jsonrpc_error
 
 
+def validate_jsonrpc_envelope(request: Any) -> dict[str, Any] | None:
+    if not isinstance(request, dict):
+        return jsonrpc_error(None, -32600, "Invalid JSON-RPC request.")
+    request_id = request.get("id")
+    if "id" in request and (isinstance(request_id, bool) or not isinstance(request_id, (str, int))):
+        return jsonrpc_error(None, -32600, "Invalid JSON-RPC request.")
+    method = request.get("method")
+    if request.get("jsonrpc") != "2.0" or not isinstance(method, str) or not method.strip():
+        return jsonrpc_error(request_id, -32600, "Invalid JSON-RPC request.")
+    return None
+
+
 def validate_modern_request_metadata(
     request: Any,
     *,
